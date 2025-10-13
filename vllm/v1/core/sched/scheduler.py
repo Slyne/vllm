@@ -226,6 +226,11 @@ class Scheduler(SchedulerInterface):
                 num_new_tokens, self.max_model_len - request.num_computed_tokens
             )
 
+            if request.is_streaming and num_new_tokens == 0:
+                self.running.pop(req_index)
+                request.status = RequestStatus.WAITING_FOR_STREAMING_INPUT
+                continue
+
             # Schedule encoder inputs.
             encoder_inputs_to_schedule = None
             new_encoder_compute_budget = encoder_compute_budget
@@ -547,7 +552,7 @@ class Scheduler(SchedulerInterface):
                     )
                 if request.status == RequestStatus.WAITING:
                     scheduled_new_reqs.append(request)
-                elif request.status == RequestStatus.PREEMPTED:
+                elif request.status == RequestStatus.PREEMPTED or request.status == RequestStatus.WAITING_FOR_STREAMING_INPUT:
                     scheduled_resumed_reqs.append(request)
                 else:
                     raise RuntimeError(f"Invalid request status: {request.status}")
@@ -1167,6 +1172,23 @@ class Scheduler(SchedulerInterface):
         self.requests[request.request_id] = request
         if self.log_stats:
             request.record_event(EngineCoreEventType.QUEUED)
+
+    # for streaming requests only
+    def append_request(self, request: Request) -> None:
+        request_id = request.request_id
+        streaming_request = self.requests.get(request_id)
+        if streaming_request is None:
+            raise ValueError(f"request {request_id} not found")
+        if not streaming_request.is_streaming:
+            raise ValueError(f"request {request_id} is not a streaming request")
+        streaming_request.append_streaming_input(request.prompt_token_ids, request.mm_features)
+
+        # if the request is pending, move to waiting queue
+        # the request status is automatically updated when scheduled
+        if streaming_request.status == RequestStatus.WAITING_FOR_STREAMING_INPUT:
+            self.waiting.add_request(streaming_request)
+
+        # otherwise, the request is already running and should continue consuming input
 
     def finish_requests(
         self,

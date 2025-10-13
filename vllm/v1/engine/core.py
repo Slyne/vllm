@@ -274,6 +274,9 @@ class EngineCore:
 
         self.scheduler.add_request(request)
 
+    def append_request(self, request: Request):
+        self.scheduler.append_request(request)
+
     def abort_requests(self, request_ids: list[str]):
         """Abort requests from the scheduler."""
 
@@ -841,6 +844,8 @@ class EngineCoreProc(EngineCore):
         if request_type == EngineCoreRequestType.ADD:
             req, request_wave = request
             self.add_request(req, request_wave)
+        elif request_type == EngineCoreRequestType.APPEND:
+            self.append_request(request)
         elif request_type == EngineCoreRequestType.ABORT:
             self.abort_requests(request)
         elif request_type == EngineCoreRequestType.UTILITY:
@@ -906,7 +911,7 @@ class EngineCoreProc(EngineCore):
         """Input socket IO thread."""
 
         # Msgpack serialization decoding.
-        add_request_decoder = MsgpackDecoder(EngineCoreRequest)
+        engine_core_request_decoder = MsgpackDecoder(EngineCoreRequest)
         generic_decoder = MsgpackDecoder()
 
         with ExitStack() as stack, zmq.Context() as ctx:
@@ -957,8 +962,10 @@ class EngineCoreProc(EngineCore):
 
                     # Deserialize the request data.
                     if request_type == EngineCoreRequestType.ADD:
-                        request = add_request_decoder.decode(data_frames)
+                        request = engine_core_request_decoder.decode(data_frames)
                         request = self.preprocess_add_request(request)
+                    elif request_type == EngineCoreRequestType.APPEND:
+                        request = engine_core_request_decoder.decode(data_frames)
                     else:
                         request = generic_decoder.decode(data_frames)
 

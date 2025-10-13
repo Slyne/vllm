@@ -45,6 +45,7 @@ class Request:
         priority: int = 0,
         trace_headers: Optional[Mapping[str, str]] = None,
         block_hasher: Optional[Callable[["Request"], list["BlockHash"]]] = None,
+        is_streaming: bool = False,
     ) -> None:
         self.request_id = request_id
         self.client_index = client_index
@@ -56,7 +57,7 @@ class Request:
         self.lora_request = lora_request
         self.structured_output_request = structured_output_request
         self.arrival_time = arrival_time if arrival_time is not None else time.time()
-
+        self.is_streaming = is_streaming
         self.status = RequestStatus.WAITING
         self.use_structured_output = False
         self.events: list[EngineCoreEvent] = []
@@ -154,6 +155,7 @@ class Request:
             priority=request.priority,
             trace_headers=request.trace_headers,
             block_hasher=block_hasher,
+            is_streaming=request.is_streaming,
         )
 
     def append_output_token_ids(
@@ -169,6 +171,26 @@ class Request:
 
         if self.get_hash_new_full_blocks is not None:
             self.block_hashes.extend(self.get_hash_new_full_blocks())
+
+    def append_streaming_input(
+        self,
+        new_prompt_token_ids: list[int] | None = None,
+        new_mm_features: list[MultiModalFeatureSpec] | None = None,
+    ) -> None:
+        if new_mm_features is not None:
+            self.mm_features.extend(new_mm_features)
+            self.num_encoder_inputs = len(self.mm_features)
+            self.has_encoder_inputs = self.num_encoder_inputs > 0
+
+        if not new_prompt_token_ids:
+            return
+
+        if self.prompt_token_ids is None:
+            self.prompt_token_ids = []
+        self.prompt_token_ids.extend(new_prompt_token_ids)
+        num_prompt_tokens = self.num_prompt_tokens
+        self._all_token_ids[num_prompt_tokens:num_prompt_tokens] = new_prompt_token_ids
+        self.num_prompt_tokens = num_prompt_tokens + len(new_prompt_token_ids)
 
     @property
     def is_output_corrupted(self) -> bool:
@@ -217,6 +239,7 @@ class RequestStatus(enum.IntEnum):
     WAITING = enum.auto()
     WAITING_FOR_FSM = enum.auto()
     WAITING_FOR_REMOTE_KVS = enum.auto()
+    WAITING_FOR_STREAMING_INPUT = enum.auto()
     RUNNING = enum.auto()
     PREEMPTED = enum.auto()
     # Note: anything after PREEMPTED will be considered

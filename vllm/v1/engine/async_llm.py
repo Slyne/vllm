@@ -264,6 +264,7 @@ class AsyncLLM(EngineClient):
         priority: int = 0,
         data_parallel_rank: Optional[int] = None,
         prompt_text: Optional[str] = None,
+        is_streaming: Optional[bool] = None,
     ) -> RequestOutputCollector:
         """Add new request to the AsyncLLM."""
 
@@ -294,6 +295,7 @@ class AsyncLLM(EngineClient):
                 trace_headers,
                 priority,
                 data_parallel_rank,
+                is_streaming,
             )
             prompt_text = prompt if isinstance(prompt, str) else prompt.get("prompt")
 
@@ -352,6 +354,7 @@ class AsyncLLM(EngineClient):
         trace_headers: Optional[Mapping[str, str]] = None,
         priority: int = 0,
         data_parallel_rank: Optional[int] = None,
+        is_streaming: Optional[bool] = None,
     ) -> AsyncGenerator[RequestOutput, None]:
         """
         Main function called by the API server to kick off a request
@@ -404,6 +407,7 @@ class AsyncLLM(EngineClient):
                 priority=priority,
                 data_parallel_rank=data_parallel_rank,
                 prompt_text=prompt_text,
+                is_streaming=is_streaming,
             )
 
             # The output_handler task pushes items into the queue.
@@ -446,6 +450,36 @@ class AsyncLLM(EngineClient):
             if self.log_requests:
                 logger.info("Request %s failed.", request_id)
             raise EngineGenerateError() from e
+
+    async def append(
+        self,
+        prompt: Union[EngineCoreRequest, PromptType],
+        request_id: str,
+        # TODO: is there a way to avoid passing in sampling_params twice?
+        sampling_params: SamplingParams,
+        *,
+        tokenization_kwargs: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Append new inputs to an existing streaming request."""
+
+        if self.errored:
+            raise EngineDeadError()
+
+        if isinstance(prompt, EngineCoreRequest):
+            request = prompt
+        else:
+            request = self.processor.process_inputs(
+                request_id,
+                prompt,
+                sampling_params,
+                tokenization_kwargs=tokenization_kwargs,
+            )
+
+        await self.engine_core.append_request_async(request)
+
+        if self.log_requests:
+            logger.info("Appended request %s.", request_id)
+
 
     def _run_output_handler(self):
         """Background loop: pulls from EngineCore and pushes to AsyncStreams."""

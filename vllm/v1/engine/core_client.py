@@ -201,6 +201,9 @@ class EngineCoreClient(ABC):
 
     async def add_request_async(self, request: EngineCoreRequest) -> None:
         raise NotImplementedError
+    
+    async def append_request_async(self, request: EngineCoreRequest) -> None:
+        raise NotImplementedError
 
     async def profile_async(self, is_start: bool = True) -> None:
         raise NotImplementedError
@@ -944,6 +947,10 @@ class AsyncMPClient(MPClient):
     async def add_request_async(self, request: EngineCoreRequest) -> None:
         request.client_index = self.client_index
         await self._send_input(EngineCoreRequestType.ADD, request)
+        self._ensure_output_queue_task()
+
+    async def append_request_async(self, request: EngineCoreRequest) -> None:
+        await self._send_input(EngineCoreRequestType.APPEND, request)
         self._ensure_output_queue_task()
 
     async def abort_requests_async(self, request_ids: list[str]) -> None:

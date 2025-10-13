@@ -78,6 +78,15 @@ class SchedulerInterface(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def append_request(self, request: "Request") -> None:
+        """Append new inputs to an existing streaming request.
+
+        Args:
+            request: The new inputs being appended.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     def finish_requests(
         self,
         request_ids: Union[str, Iterable[str]],
