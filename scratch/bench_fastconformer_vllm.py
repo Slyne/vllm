@@ -38,7 +38,8 @@ async def main():
         enforce_eager=False,
         return_hidden_states=True,
         skip_tokenizer_init=True,
-        dtype="bfloat16"
+        dtype="float32",
+        compilation_config={"level":3, "cudagraph_mode": "FULL", "cudagraph_num_of_warmups": 0}
     )
     engine = AsyncLLM.from_engine_args(engine_args)
 

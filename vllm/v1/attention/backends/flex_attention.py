@@ -8,6 +8,7 @@ from typing import Optional, Union
 import torch
 import torch._dynamo.decorators
 import torch.nn.functional as F
+import math
 from torch.nn.attention.flex_attention import (
     BlockMask,
     _mask_mod_signature,
@@ -567,6 +568,66 @@ class FlexAttentionMetadata:
         self.doc_ids = _offsets_to_doc_ids_tensor(self.query_start_loc)
         self.num_blocks = self.total_cache_tokens // self.block_size
 
+        # TODO: this is ad-hoc
+        device = self.doc_ids.device
+        N_live = self.doc_ids.shape[0]
+        self.N_live = N_live
+        q_start = self.query_start_loc.index_select(0, self.doc_ids)
+        dec_off = self.decode_offset.index_select(0, self.doc_ids)
+
+        idx = torch.arange(N_live, device=self.doc_ids.device, dtype=torch.long)
+        local_q = idx - q_start
+        logical_q = local_q + dec_off
+
+        W = 71
+        K_cap = W + 1
+
+        start = torch.clamp(logical_q - W, min=0)
+        L = logical_q - start + 1
+        self.L = L
+        pad = K_cap - L
+
+        block_size = int(self.block_size)
+
+        doc_ids_long = self.doc_ids.to(torch.long)
+
+        start_block = torch.div(start, block_size, rounding_mode='floor')
+        end_block   = torch.div(logical_q, block_size, rounding_mode='floor')
+        start_off   = start - start_block * block_size
+        end_off     = logical_q - end_block * block_size
+
+        phys_start = self.block_table.index_select(0, doc_ids_long).gather(1, start_block.unsqueeze(1)).squeeze(1)
+        phys_end   = self.block_table.index_select(0, doc_ids_long).gather(1, end_block.unsqueeze(1)).squeeze(1)
+
+        two_block = (start_block != end_block)
+
+        slot = torch.arange(K_cap, device=device, dtype=torch.long).unsqueeze(0).expand(N_live, K_cap)
+        valid = slot >= pad.unsqueeze(1)
+        self.valid = valid
+        relpos = slot - pad.unsqueeze(1)
+        self.relpos = relpos
+
+        thresh = (block_size - start_off).unsqueeze(1)
+
+        kv_block_start = phys_start.unsqueeze(1).expand_as(slot)
+        kv_off_start   = start_off.unsqueeze(1) + relpos
+
+        kv_block_end = phys_end.unsqueeze(1).expand_as(slot)
+        kv_off_end   = relpos - thresh
+
+        use_end = two_block.unsqueeze(1) & (relpos >= thresh)
+        kv_block = torch.where(use_end, kv_block_end, kv_block_start)
+        kv_off   = torch.where(use_end, kv_off_end,   kv_off_start)
+
+        kv_block = kv_block.clamp_min(0)
+        kv_off   = kv_off.clamp(min=0, max=block_size - 1)
+
+        self.kv_block = kv_block
+        self.kv_off = kv_off
+
+        d_model = 512
+        self.rel = self.get_rel_proj(device, W, d_model)
+
         # self.mask_mod = self.get_mask_mod()
         # self.transformed_score_mod = self.get_transformed_score_mod()
 
@@ -574,6 +635,20 @@ class FlexAttentionMetadata:
         #     self.block_mask = self._build_block_mask_direct()
         # else:
         #     self.block_mask = self.build_block_mask()
+
+    def get_rel_proj(self, device: torch.device, W: int, d_model: int) -> torch.Tensor:
+        D = d_model
+
+        deltas = torch.arange(-W, W + 1, device=device)[:, None].to(torch.float32)
+        div = torch.exp(torch.arange(0, D, 2, device=device, dtype=torch.float32)
+                        * (-math.log(10000.0) / D))
+        sin = torch.sin(deltas * div)
+        cos = torch.cos(deltas * div)
+        rel = torch.zeros((2 * W + 1, D), device=device, dtype=torch.float32)
+        rel[:, 0::2] = sin
+        rel[:, 1::2] = cos
+
+        return rel
 
 
 class FlexAttentionMetadataBuilder(AttentionMetadataBuilder[FlexAttentionMetadata]):
@@ -629,14 +704,17 @@ class FlexAttentionMetadataBuilder(AttentionMetadataBuilder[FlexAttentionMetadat
         max_possible_seq_len = self.model_config.max_model_len
         num_gpu_blocks = self.cache_config.num_gpu_blocks
 
-        assert num_gpu_blocks is not None, (
-            "FlexAttention requires num_gpu_blocks to be set"
-        )
+        # TODO: debugging
+        # assert num_gpu_blocks is not None, (
+        #     "FlexAttention requires num_gpu_blocks to be set"
+        # )
+        num_gpu_blocks = 1
         total_cache_tokens = num_gpu_blocks * block_size
 
-        inverse_block_table = physical_to_logical_mapping(
-            block_table_tensor, seq_lens, block_size, num_gpu_blocks
-        )
+        # TODO: debugging
+        # inverse_block_table = physical_to_logical_mapping(
+        #     block_table_tensor, seq_lens, block_size, num_gpu_blocks
+        # )
 
         offset_tensor = common_attn_metadata.num_computed_tokens_cpu.to(
             self.device, non_blocking=True
@@ -659,7 +737,9 @@ class FlexAttentionMetadataBuilder(AttentionMetadataBuilder[FlexAttentionMetadat
             block_size=block_size,
             max_possible_sequence_length=max_possible_seq_len,
             num_reqs=num_reqs,
-            physical_to_logical=inverse_block_table,
+            # TODO: debugging
+            # physical_to_logical=inverse_block_table,
+            physical_to_logical=None,
             total_cache_tokens=total_cache_tokens,
             decode_offset=offset_tensor,
             num_blocks_per_seq=num_blocks_per_seq,

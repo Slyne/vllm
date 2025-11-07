@@ -32,7 +32,7 @@ import math
 
 try:
     from torch.nn.functional import scaled_dot_product_attention as torch_sdpa
-    torch_sdpa = torch.compile(torch_sdpa, fullgraph=True)
+    # torch_sdpa = torch.compile(torch_sdpa, fullgraph=True)
 except ImportError:
     torch_sdpa = None
 
@@ -325,9 +325,10 @@ class RelPosSelfAttention(nn.Module):
 
     def _get_rel_proj(self, device: torch.device, dtype: torch.dtype, W: int) -> torch.Tensor:
         key = (device, dtype, W)
-        cached = self._rel_cache.get(key)
-        if cached is not None:
-            return cached
+        # TODO: move this into an attention metadata
+        # cached = self._rel_cache.get(key)
+        # if cached is not None:
+        #     return cached
 
         H, Dh = self.h, self.dh
         D = H * Dh
@@ -343,7 +344,7 @@ class RelPosSelfAttention(nn.Module):
 
         rel = self.linear_pos(rel.to(dtype))              # [2W+1, D]
         rel = rel.view(2 * W + 1, H, Dh).permute(1, 2, 0).contiguous()  # [H, Dh, 2W+1]
-        self._rel_cache[key] = rel
+        # self._rel_cache[key] = rel
         return rel
 
     def _build_shaw_band_bias(self, q: torch.Tensor, W: int) -> torch.Tensor:
@@ -433,17 +434,19 @@ class RelPosSelfAttention(nn.Module):
 
         fctx = get_forward_context()
         attn_meta_all = fctx.attn_metadata
-        if not isinstance(attn_meta_all, dict):
-            # during dummy runs / cudagraph capture
-            attn_output = out_buf.reshape(-1, D_model)
-            return self.o_proj(attn_output) 
+        # if not isinstance(attn_meta_all, dict):
+        #     # during dummy runs / cudagraph capture
+        #     attn_output = out_buf.reshape(-1, D_model)
+        #     return self.o_proj(attn_output) 
 
         attn_meta: FlexAttentionMetadata = attn_meta_all[self.prefix]
         block_size = int(attn_meta.block_size)
         assert W < block_size, f"window ({W}) must be < cache block_size ({block_size})"
 
-        N_live = int(attn_meta.num_actual_tokens)
-        assert N_live <= q_u.shape[0]
+        # N_live = int(attn_meta.num_actual_tokens)
+        # assert N_live <= q_u.shape[0]
+        # doc_ids = attn_meta.doc_ids
+        # N_live = doc_ids.shape[0]
 
         self_kv_cache = self.attn.kv_cache[fctx.virtual_engine]  # [2, num_blocks, block_size, H, Dh]
         torch.ops._C_cache_ops.reshape_and_cache_flash(
@@ -455,67 +458,78 @@ class RelPosSelfAttention(nn.Module):
         )
         key_cache, value_cache = self_kv_cache.unbind(0)  # [num_blocks, block_size, H, Dh]
 
-        req_ids = attn_meta.doc_ids[:N_live].to(torch.long)
-        q_start = attn_meta.query_start_loc.index_select(0, req_ids)
-        dec_off = attn_meta.decode_offset.index_select(0, req_ids)
+        # req_ids = attn_meta.doc_ids[:N_live].to(torch.long)
+        # doc_ids_long = doc_ids.to(torch.long)
+        # q_start = attn_meta.query_start_loc.index_select(0, doc_ids_long)
+        # dec_off = attn_meta.decode_offset.index_select(0, doc_ids_long)
 
-        idx = torch.arange(N_live, device=device, dtype=torch.long)
-        local_q = idx - q_start
-        logical_q = local_q + dec_off
+        # idx = torch.arange(N_live, device=device, dtype=torch.long)
+        # local_q = idx - q_start
+        # logical_q = local_q + dec_off
 
-        start = torch.clamp(logical_q - W, min=0)
-        L = logical_q - start + 1
-        pad = K_cap - L
+        # logical_q = attn_meta.logical_q
 
-        start_block = torch.div(start, block_size, rounding_mode='floor')
-        end_block   = torch.div(logical_q, block_size, rounding_mode='floor')
-        start_off   = start - start_block * block_size
-        end_off     = logical_q - end_block * block_size
+        # start = torch.clamp(logical_q - W, min=0)
+        # L = logical_q - start + 1
+        # pad = K_cap - L
 
-        phys_start = attn_meta.block_table.index_select(0, req_ids).gather(1, start_block.unsqueeze(1)).squeeze(1)
-        phys_end   = attn_meta.block_table.index_select(0, req_ids).gather(1, end_block.unsqueeze(1)).squeeze(1)
+        # start_block = torch.div(start, block_size, rounding_mode='floor')
+        # end_block   = torch.div(logical_q, block_size, rounding_mode='floor')
+        # start_off   = start - start_block * block_size
+        # end_off     = logical_q - end_block * block_size
 
-        two_block = (start_block != end_block)
+        # phys_start = attn_meta.block_table.index_select(0, doc_ids_long).gather(1, start_block.unsqueeze(1)).squeeze(1)
+        # phys_end   = attn_meta.block_table.index_select(0, doc_ids_long).gather(1, end_block.unsqueeze(1)).squeeze(1)
 
-        slot = torch.arange(K_cap, device=device, dtype=torch.long).unsqueeze(0).expand(N_live, K_cap)
-        valid = slot >= pad.unsqueeze(1)
-        relpos = slot - pad.unsqueeze(1)
+        # two_block = (start_block != end_block)
 
-        thresh = (block_size - start_off).unsqueeze(1)
+        # slot = torch.arange(K_cap, device=device, dtype=torch.long).unsqueeze(0).expand(N_live, K_cap)
+        # valid = slot >= pad.unsqueeze(1)
+        # relpos = slot - pad.unsqueeze(1)
 
-        kv_block_start = phys_start.unsqueeze(1).expand_as(slot)
-        kv_off_start   = start_off.unsqueeze(1) + relpos
+        # thresh = (block_size - start_off).unsqueeze(1)
 
-        kv_block_end = phys_end.unsqueeze(1).expand_as(slot)
-        kv_off_end   = relpos - thresh
+        # kv_block_start = phys_start.unsqueeze(1).expand_as(slot)
+        # kv_off_start   = start_off.unsqueeze(1) + relpos
 
-        use_end = two_block.unsqueeze(1) & (relpos >= thresh)
-        kv_block = torch.where(use_end, kv_block_end, kv_block_start)
-        kv_off   = torch.where(use_end, kv_off_end,   kv_off_start)
+        # kv_block_end = phys_end.unsqueeze(1).expand_as(slot)
+        # kv_off_end   = relpos - thresh
 
-        kv_block = kv_block.clamp_min(0)
-        kv_off   = kv_off.clamp(min=0, max=block_size - 1)
+        # use_end = two_block.unsqueeze(1) & (relpos >= thresh)
+        # kv_block = torch.where(use_end, kv_block_end, kv_block_start)
+        # kv_off   = torch.where(use_end, kv_off_end,   kv_off_start)
 
-        ks = key_cache[kv_block, kv_off]
-        vs = value_cache[kv_block, kv_off]
-        if not valid.all():
-            mask4 = valid.unsqueeze(2).unsqueeze(3)
-            ks = torch.where(mask4, ks, torch.zeros(1, dtype=ks.dtype, device=ks.device)).contiguous()
-            vs = torch.where(mask4, vs, torch.zeros(1, dtype=vs.dtype, device=vs.device)).contiguous()
+        # kv_block = kv_block.clamp_min(0)
+        # kv_off   = kv_off.clamp(min=0, max=block_size - 1)
 
-        rel = self._get_rel_proj(device, idtype, W)                              # [H, Dh, 2W+1]
-        band = torch.einsum("n h d, h d m -> n h m", q_v[:N_live], rel) * (Dh ** -0.5)  # [N, H, 2W+1]
-        band_idx = (W + (L.unsqueeze(1) - 1) - relpos).clamp(0, 2 * W)           # [N, K_cap]
+        ks = key_cache[attn_meta.kv_block, attn_meta.kv_off]
+        vs = value_cache[attn_meta.kv_block, attn_meta.kv_off]
+
+        mask4 = attn_meta.valid.unsqueeze(2).unsqueeze(3)
+        # ks = torch.where(mask4, ks, torch.zeros(1, dtype=ks.dtype, device=ks.device)).contiguous()
+        # vs = torch.where(mask4, vs, torch.zeros(1, dtype=vs.dtype, device=vs.device)).contiguous()
+        ks = ks * mask4.to(ks.dtype)
+        vs = vs * mask4.to(vs.dtype)
+
+        rel = self.linear_pos(attn_meta.rel.to(idtype))              # [2W+1, D]
+        rel = rel.view(2 * W + 1, H, Dh).permute(1, 2, 0).contiguous()
+
+        # rel = self._get_rel_proj(device, idtype, W)                              # [H, Dh, 2W+1]
+        band = torch.einsum("n h d, h d m -> n h m", q_v[:attn_meta.N_live], rel) * (Dh ** -0.5)  # [N, H, 2W+1]
+        band_idx = (W + (attn_meta.L.unsqueeze(1) - 1) - attn_meta.relpos).clamp(0, 2 * W)           # [N, K_cap]
         bias_g = band.gather(2, band_idx.unsqueeze(1).expand(-1, H, -1))
-        neg_inf = torch.tensor(float("-inf"), dtype=idtype, device=device)
-        bias_g = torch.where(valid.unsqueeze(1), bias_g, neg_inf)
+        # neg_inf = torch.tensor(float("-inf"), dtype=idtype, device=device)
+        # bias_g = torch.where(valid.unsqueeze(1), bias_g, neg_inf)
 
-        attn_bias_sdpa = bias_g.reshape(N_live * H, 1, K_cap).contiguous()
+        mask = ~attn_meta.valid.unsqueeze(1)
+        bias_g = bias_g.masked_fill(mask, float("-inf"))
 
-        q_sdpa = q_u[:N_live].reshape(N_live * H, 1, Dh)
+        attn_bias_sdpa = bias_g.reshape(attn_meta.N_live * H, 1, K_cap).contiguous()
+
+        q_sdpa = q_u[:attn_meta.N_live].reshape(attn_meta.N_live * H, 1, Dh)
         # ks/vs: [N, K, H, Dh] -> [N*H, K, Dh]
-        k_sdpa = ks.permute(0, 2, 1, 3).reshape(N_live * H, K_cap, Dh)
-        v_sdpa = vs.permute(0, 2, 1, 3).reshape(N_live * H, K_cap, Dh)
+        k_sdpa = ks.permute(0, 2, 1, 3).reshape(attn_meta.N_live * H, K_cap, Dh)
+        v_sdpa = vs.permute(0, 2, 1, 3).reshape(attn_meta.N_live * H, K_cap, Dh)
 
         assert torch_sdpa is not None
 
@@ -525,9 +539,9 @@ class RelPosSelfAttention(nn.Module):
             dropout_p=0.0,
             is_causal=False,
         )  # [N*H, 1, Dh]
-        y = y.view(N_live, H, Dh)
+        y = y.view(attn_meta.N_live, H, Dh)
 
-        out_buf[:N_live] = y
+        out_buf[:attn_meta.N_live] = y
         attn_output = out_buf.reshape(-1, D_model)
 
         return self.o_proj(attn_output)

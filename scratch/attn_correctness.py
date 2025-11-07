@@ -95,7 +95,8 @@ async def main():
             return_hidden_states=True,
             skip_tokenizer_init=True,
             dtype=_get_dtype_str(DTYPE),
-            compilation_config={"level": 1}
+            # compilation_config={"level":3, "cudagraph_mode": "FULL", "cudagraph_num_of_warmups": 0}
+            compilation_config={"level":2, "cudagraph_mode": "FULL"}
         )
         engine = AsyncLLM.from_engine_args(engine_args)
 

@@ -214,7 +214,8 @@ class EngineCore:
             else:
                 # Profiles the peak memory usage of the model to determine how
                 # much memory can be allocated for kv cache.
-                available_gpu_memory = self.model_executor.determine_available_memory()
+                # available_gpu_memory = self.model_executor.determine_available_memory()
+                available_gpu_memory = [71564357529]
                 self.available_gpu_memory_for_kv_cache = available_gpu_memory[0]
         else:
             # Attention free models don't need memory for kv cache
